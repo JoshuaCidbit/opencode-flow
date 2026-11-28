@@ -28,6 +28,8 @@ export type FeedbackDisplay = "toast" | "dialog"
 
 export type FeedbackPayload = {
   readonly id: string
+  /** Sesión a la que pertenece el aviso: la TUI difiere la entrega hasta que esa vista monta. */
+  readonly sessionID?: string
   readonly kind: string
   readonly title: string
   readonly message: string
@@ -206,7 +208,7 @@ export async function publishFeedback(
   payload: Omit<FeedbackPayload, "id">,
 ): Promise<boolean> {
   const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
-  const full: FeedbackPayload = { id, ...payload }
+  const full: FeedbackPayload = { id, sessionID, ...payload }
   let delivered = false
   for (const listener of feedbackListeners) {
     try {

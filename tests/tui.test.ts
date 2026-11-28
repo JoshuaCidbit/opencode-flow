@@ -42,25 +42,27 @@ test("v0.3.7: dispatchFlow manda text vacío en /flow y en comando vacío", asyn
     ui: { router: { current: () => ({ type: "session", sessionID: "ses_abc123def456" }) } },
   })
 
-  await h.run("/flow")
-  await h.run("")
+  try {
+    await h.run("/flow")
+    await h.run("")
 
-  // Blindaje: los subcomandos explícitos siguen viajando tal cual.
-  await h.run("/flow help")
-  await h.run("/flow status")
+    // Blindaje: los subcomandos explícitos siguen viajando tal cual.
+    await h.run("/flow help")
+    await h.run("/flow status")
 
-  assert.deepEqual(seen, [
-    { sessionID: "ses_abc123def456", name: "flow", text: "" },
-    { sessionID: "ses_abc123def456", name: "flow", text: "" },
-    { sessionID: "ses_abc123def456", name: "flow", text: "help" },
-    { sessionID: "ses_abc123def456", name: "flow", text: "status" },
-  ])
-  assert.ok(
-    seen.slice(0, 2).every((call) => call.text === ""),
-    '"/flow" y "" arrancan en fase 1: no deben mandar "help"',
-  )
-
-  h.dispose()
+    assert.deepEqual(seen, [
+      { sessionID: "ses_abc123def456", name: "flow", text: "" },
+      { sessionID: "ses_abc123def456", name: "flow", text: "" },
+      { sessionID: "ses_abc123def456", name: "flow", text: "help" },
+      { sessionID: "ses_abc123def456", name: "flow", text: "status" },
+    ])
+    assert.ok(
+      seen.slice(0, 2).every((call) => call.text === ""),
+      '"/flow" y "" arrancan en fase 1: no deben mandar "help"',
+    )
+  } finally {
+    h.dispose()
+  }
 })
 
 test("v0.3.7: crea la sesión desde + New session y espera un tick antes de enviar", async () => {
@@ -94,16 +96,87 @@ test("v0.3.7: crea la sesión desde + New session y espera un tick antes de envi
     },
   })
 
-  startedAt = Date.now()
-  await h.run("/flow")
+  try {
+    startedAt = Date.now()
+    await h.run("/flow")
 
-  assert.equal(navigated, "ses_new")
-  // Sin esto la sesión nace en el directorio del servidor ($HOME) y el flow escribe en `~`.
-  assert.deepEqual(created, [{ location: { directory: process.cwd() } }])
-  assert.deepEqual(seen, [{ sessionID: "ses_new", name: "flow", text: "" }])
-  assert.ok(commandAt >= 80, `esperó ~80ms antes de enviar (esperó ${commandAt}ms)`)
+    assert.equal(navigated, "ses_new")
+    // Sin esto la sesión nace en el directorio del servidor ($HOME) y el flow escribe en `~`.
+    assert.deepEqual(created, [{ location: { directory: process.cwd() } }])
+    assert.deepEqual(seen, [{ sessionID: "ses_new", name: "flow", text: "" }])
+    // Tolerancia de 5ms: `setTimeout(80)` puede registrar 79ms por granularidad del reloj; el
+    // objetivo del test es probar que hubo tick real antes de enviar (sin tick sería ~0-1ms).
+    assert.ok(commandAt >= 75, `esperó ~80ms antes de enviar (esperó ${commandAt}ms)`)
+  } finally {
+    h.dispose()
+  }
+})
 
-  h.dispose()
+test("v0.4.0: difiere status/help hasta montar la sesión y los entrega antes del fallback", async () => {
+  const toasts: Array<{ title?: string; message: string }> = []
+  const dialogs: Array<{ title: string; message: string }> = []
+  let route: { type: string; sessionID?: string } = { type: "home" }
+
+  const dispose = setupTui({
+    keymap: {
+      layer: () => {
+        // El registro de comandos no importa en este test: se emite por el bus de feedback.
+      },
+    },
+    ui: {
+      router: {
+        current: () => route,
+      },
+      toast: {
+        show: (opts) => { toasts.push(opts) },
+      },
+      dialog: {
+        alert: async (opts) => { dialogs.push(opts) },
+      },
+    },
+  })
+
+  try {
+    // Camino B: el comando corre mientras la TUI sigue en "+ New session".
+    await publishFeedback(undefined, "ses_zero", {
+      kind: "status",
+      title: "opencode-flow · Fase 1",
+      message: "[flow] fase 1 · activo",
+      variant: "info",
+      display: "dialog",
+    })
+    await publishFeedback(undefined, "ses_zero", {
+      kind: "help",
+      title: "opencode-flow · Ayuda y subcomandos",
+      message: "/flow start · /flow status",
+      variant: "info",
+      display: "dialog",
+    })
+
+    // No se pinta nada sobre la pantalla saliente (`home`) ni como toast efímero.
+    assert.equal(dialogs.length, 0, "no debe pintar el diálogo sobre la pantalla home")
+    assert.equal(toasts.length, 0, "status/help no deben degradar a toast")
+
+    // La ruta monta: el sondeo de 40ms + asentamiento de 60ms debe entregar ambos.
+    const mountedAt = Date.now()
+    route = { type: "session", sessionID: "ses_zero" }
+    while (dialogs.length < 2 && Date.now() - mountedAt < 1200) {
+      await new Promise((resolve) => setTimeout(resolve, 10))
+    }
+
+    assert.equal(dialogs.length, 2, "ambos avisos deben entregarse al primer intento")
+    assert.deepEqual(
+      dialogs.map((dialog) => dialog.title).sort(),
+      ["opencode-flow · Ayuda y subcomandos", "opencode-flow · Fase 1"],
+    )
+    assert.ok(
+      Date.now() - mountedAt < 1200,
+      `entregó por la ruta del router (no por el fallback de 1500ms): ${Date.now() - mountedAt}ms`,
+    )
+    assert.equal(toasts.length, 0)
+  } finally {
+    dispose()
+  }
 })
 
 test("v0.3.3: publishFeedback pinta toast y dialog en TUI sin escribir en instructions.entry (P3)", async () => {
@@ -129,39 +202,41 @@ test("v0.3.3: publishFeedback pinta toast y dialog en TUI sin escribir en instru
     },
   })
 
-  assert.ok(registeredCommands.length >= 11, "debe registrar /flow y sus 10 subcomandos")
+  try {
+    assert.ok(registeredCommands.length >= 11, "debe registrar /flow y sus 10 subcomandos")
 
-  const session = {
-    instructions: {
-      entry: {
-        put: async () => { entryPuts += 1 },
+    const session = {
+      instructions: {
+        entry: {
+          put: async () => { entryPuts += 1 },
+        },
       },
-    },
+    }
+
+    await publishFeedback(session, "ses_1", {
+      kind: "status",
+      title: "opencode-flow · Fase 1",
+      message: "[flow] fase 1 · activo",
+      variant: "info",
+      display: "toast",
+    })
+
+    assert.equal(toasts.length, 1)
+    assert.equal(toasts[0]?.title, "opencode-flow · Fase 1")
+    assert.equal(entryPuts, 0, "publishFeedback no debe tocar instructions.entry")
+
+    await publishFeedback(session, "ses_1", {
+      kind: "map",
+      title: "opencode-flow · Mapa",
+      message: "| 1 | Entender |",
+      variant: "info",
+      display: "dialog",
+    })
+
+    assert.equal(dialogs.length, 1)
+    assert.equal(dialogs[0]?.title, "opencode-flow · Mapa")
+    assert.equal(entryPuts, 0, "map/help tampoco deben tocar instructions.entry")
+  } finally {
+    dispose()
   }
-
-  await publishFeedback(session, "ses_1", {
-    kind: "status",
-    title: "opencode-flow · Fase 1",
-    message: "[flow] fase 1 · activo",
-    variant: "info",
-    display: "toast",
-  })
-
-  assert.equal(toasts.length, 1)
-  assert.equal(toasts[0]?.title, "opencode-flow · Fase 1")
-  assert.equal(entryPuts, 0, "publishFeedback no debe tocar instructions.entry")
-
-  await publishFeedback(session, "ses_1", {
-    kind: "map",
-    title: "opencode-flow · Mapa",
-    message: "| 1 | Entender |",
-    variant: "info",
-    display: "dialog",
-  })
-
-  assert.equal(dialogs.length, 1)
-  assert.equal(dialogs[0]?.title, "opencode-flow · Mapa")
-  assert.equal(entryPuts, 0, "map/help tampoco deben tocar instructions.entry")
-
-  dispose()
 })

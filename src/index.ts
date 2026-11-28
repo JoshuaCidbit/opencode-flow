@@ -576,7 +576,7 @@ export default Plugin.define({
           }
           case "bad-gate": {
             const msg = badGateMessage(parsed.name)
-            await notify("bad-gate", "opencode-flow · Gate inválido", msg, { variant: "warning" })
+            await notify("bad-gate", "opencode-flow · Gate inválido", msg, { variant: "warning", display: "dialog" })
             await reply(ctx.session as never, input.sessionID, msg)
             return
           }
@@ -597,7 +597,7 @@ export default Plugin.define({
             // seguimos: el silencio del flow ya es la señal.
             await syncStateEntry(ctx.session as never, input.sessionID, undefined)
             const msg = offMessage(previous)
-            await notify("off", "opencode-flow · Desactivado", msg, { variant: "info" })
+            await notify("off", "opencode-flow · Desactivado", msg, { variant: "info", display: "dialog" })
             await reply(
               ctx.session as never,
               input.sessionID,
@@ -608,7 +608,7 @@ export default Plugin.define({
           case "status": {
             if (!previous || !previous.active) {
               const msg = reminder()
-              await notify("status", "opencode-flow · Inactivo", msg, { variant: "info" })
+              await notify("status", "opencode-flow · Inactivo", msg, { variant: "info", display: "dialog" })
               await reply(ctx.session as never, input.sessionID, msg)
               return
             }
@@ -619,7 +619,7 @@ export default Plugin.define({
               ...(previous.topic ? [`tema: ${previous.topic}`] : []),
               ...(lastGateError ? [`AVISO: ${lastGateError}`] : []),
             ].join(" · ")
-            await notify("status", `opencode-flow · Fase ${previous.fase}`, summary, { variant: "info" })
+            await notify("status", `opencode-flow · Fase ${previous.fase}`, summary, { variant: "info", display: "dialog" })
             await reply(ctx.session as never, input.sessionID, summary)
             return
           }

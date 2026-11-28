@@ -149,6 +149,7 @@ function isFeedbackPayload(value: unknown): value is FeedbackPayload {
   const v = value as Record<string, unknown>
   return (
     typeof v.id === "string" &&
+    (v.sessionID === undefined || typeof v.sessionID === "string") &&
     typeof v.title === "string" &&
     typeof v.message === "string" &&
     (v.display === "toast" || v.display === "dialog")
@@ -242,6 +243,44 @@ export function setupTui(ctx: TuiPluginContext): () => void {
     }))
   }
 
+  // Entrega diferida: en "+ New session" (`router.current()` === `{ type: "home" }`) el comando
+  // corre y emite el feedback ANTES de que la ruta `{ type: "session", sessionID }` monte. Pintar
+  // ahí pierde el aviso (la TUI barre overlays al cambiar de pantalla). Se encola por sesión y
+  // se entrega cuando esa vista está montada, con un asentamiento de 60ms para no chocar con el
+  // primer render. Si el runtime no expone `router.current` (mocks), se entrega de inmediato.
+  const pendingBySession = new Map<string, FeedbackPayload[]>()
+  const pendingTimers = new Set<ReturnType<typeof setTimeout>>()
+
+  const isSessionMounted = (targetSessionID: string | undefined): boolean => {
+    if (!targetSessionID) return true
+    const currentFn = ctx.ui?.router?.current
+    if (typeof currentFn !== "function") return true
+    const route = currentFn()
+    if (!route) return true
+    return route.type === "session" && route.sessionID === targetSessionID
+  }
+
+  const flushSession = (sessionID: string, settleMs = 60): void => {
+    const queue = pendingBySession.get(sessionID)
+    if (!queue || queue.length === 0) return
+    pendingBySession.delete(sessionID)
+    const timer = setTimeout(() => {
+      pendingTimers.delete(timer)
+      for (const item of queue) {
+        renderFeedback(ctx.ui, item)
+      }
+    }, settleMs)
+    pendingTimers.add(timer)
+  }
+
+  const flushMounted = (): void => {
+    for (const sessionID of [...pendingBySession.keys()]) {
+      if (isSessionMounted(sessionID)) {
+        flushSession(sessionID)
+      }
+    }
+  }
+
   const deliver = (payload: FeedbackPayload): void => {
     if (seen.has(payload.id)) return
     seen.add(payload.id)
@@ -249,13 +288,43 @@ export function setupTui(ctx: TuiPluginContext): () => void {
       const oldest = seen.values().next().value
       if (oldest) seen.delete(oldest)
     }
+    const targetSessionID = payload.sessionID
+    if (targetSessionID && !isSessionMounted(targetSessionID)) {
+      const queue = pendingBySession.get(targetSessionID) ?? []
+      queue.push(payload)
+      pendingBySession.set(targetSessionID, queue)
+      // Fallback de seguridad: si el router nunca reporta el cambio en 1500ms, entregar igual.
+      const fallback = setTimeout(() => {
+        pendingTimers.delete(fallback)
+        flushSession(targetSessionID, 0)
+      }, 1500)
+      pendingTimers.add(fallback)
+      return
+    }
     renderFeedback(ctx.ui, payload)
   }
 
-  const offBus = onFeedback((_sessionID, payload) => {
-    deliver(payload)
+  // `sessionID` puede faltar en el payload (o en el archivo JSON) y venir por el otro canal:
+  // se hereda para que la cola sepa a qué sesión pertenece el aviso.
+  const offBus = onFeedback((sessionID, payload) => {
+    deliver(payload.sessionID ? payload : { ...payload, sessionID })
   })
   cleanups.push(offBus)
+
+  if (typeof ctx.data?.listen === "function") {
+    const offData = ctx.data.listen(() => {
+      flushMounted()
+    })
+    cleanups.push(offData)
+  }
+
+  const routePollTimer = setInterval(flushMounted, 40)
+  cleanups.push(() => {
+    clearInterval(routePollTimer)
+    for (const timer of pendingTimers) clearTimeout(timer)
+    pendingTimers.clear()
+    pendingBySession.clear()
+  })
 
   const tmpDir = tmpdir()
   const prefix = "opencode-flow-fb-"
@@ -263,7 +332,7 @@ export function setupTui(ctx: TuiPluginContext): () => void {
   const consumeFile = (file: string): void => {
     try {
       if (!existsSync(file)) return
-      const parsed = JSON.parse(readFileSync(file, "utf8")) as { payload?: unknown }
+      const parsed = JSON.parse(readFileSync(file, "utf8")) as { sessionID?: unknown; payload?: unknown }
       if (!isFeedbackPayload(parsed.payload)) return
       try {
         unlinkSync(file)
@@ -272,7 +341,11 @@ export function setupTui(ctx: TuiPluginContext): () => void {
       }
       const createdAt = Number(parsed.payload.id.split("-")[0])
       if (Number.isFinite(createdAt) && createdAt < bootedAt) return
-      deliver(parsed.payload)
+      deliver(
+        parsed.payload.sessionID
+          ? parsed.payload
+          : { ...parsed.payload, ...(typeof parsed.sessionID === "string" ? { sessionID: parsed.sessionID } : {}) },
+      )
     } catch {
       // Ignorar lecturas parciales mientras el servidor escribe el archivo.
     }

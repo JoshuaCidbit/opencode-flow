@@ -1,5 +1,18 @@
 # Changelog
 
+## v0.4.0
+
+- Entrega visual diferida hasta el montaje de la ruta de sesión (`pendingBySession` + `isSessionMounted` en
+  `src/tui.ts`, `sessionID` en `FeedbackPayload`) para que los comandos sin transición (`status`, `help`, `map`,
+  `off`) muestren su modal al primer mensaje en sesiones creadas desde cero (`+ New session`).
+- Unificación de `display: "dialog"` (`ui.dialog.alert`) para todos los comandos sin transición (`help`, `map`,
+  `status`, `off`, `bad-gate`), manteniendo toast no bloqueante en las transiciones (`start`, `gate`, `next`,
+  `back`, `resume`, `rename`).
+- Documentación en `README.md` de las superficies críticas acopladas a OpenCode 2.4.2 y el runbook de
+  mantenimiento ante actualizaciones.
+
+## 0.3.0
+
 - Las secciones 1-4 nombran el artefacto que cierra cada una (`understanding.md`, `glossary.md`,
   `design.md`) con su ruta bajo `.scratch/<feature>/`: antes no lo decían, así que el modelo no
   escribía nada y `resume` siempre caía a la fase 1 repitiendo el grilling. La fase 1 fija ahora
