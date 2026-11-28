@@ -149,22 +149,30 @@ test("P3: con flow INACTIVO, una descripción de 2+ palabras sigue arrancando", 
   assert.equal(parsed.kind === "start" && parsed.feature, "auth-con-tokens")
 })
 
-test("v0.3.7: ninguna línea de la ayuda ni del mapa pasa de 54 caracteres", () => {
-  for (const [label, text] of [
+test("v0.3.8: ayuda y mapa caben en el modal: ≤54 por línea, ≤20 líneas, sin líneas en blanco", () => {
+  const outputs = [
     ["help", help()],
     ["help activo", help({ active: true })],
     ["map", phaseMap()],
-  ] as const) {
-    const long = text.split("\n").filter((line) => line.length > 54)
+  ] as const
+  for (const [label, text] of outputs) {
+    const lines = text.split("\n")
+    const long = lines.filter((line) => line.length > 54)
     assert.deepEqual(long, [], `${label} tiene líneas de más de 54: ${JSON.stringify(long)}`)
+    assert.ok(lines.length <= 20, `${label} ocupa ${lines.length} líneas: no cabe entero en el modal`)
+    assert.ok(!lines.includes(""), `${label} no debe tener líneas en blanco`)
   }
   // Y las frases que los tests buscan siguen intactas, no partidas por el salto de línea.
   assert.match(help(), /^Gates válidos: spec, tickets, evidence/m)
   assert.match(help(), /^Alias: \/workflow …$/m)
   assert.match(help({ active: true }), /^Para empezar OTRA feature: \/flow start <descripción>$/m)
-  assert.match(help(), /^\(sin argumentos\)$/m)
-  assert.match(phaseMap(), /^1 Entender — grilling$/m)
-  assert.match(phaseMap(), /^  → cierra con: \.scratch\/<feature>\/spec\.md$/m)
+  assert.match(help(), /^  \(sin argumentos\)  fase 1 · slug flow-<sesión>$/m)
+  assert.match(help(), /^  start \[N\] \[slug\]  arranca en N; slug = feature$/m)
+  assert.match(phaseMap(), /^\/flow map · rutas bajo \.scratch\/<feature>\/$/m)
+  assert.match(phaseMap(), /^1 Entender · grilling → understanding\.md$/m)
+  assert.match(phaseMap(), /^5 Especificar · to-spec → spec\.md$/m)
+  assert.match(phaseMap(), /^  gate: spec$/m)
+  assert.match(phaseMap(), /^7 Implementar · implement-spec → tests en verde$/m)
 })
 
 test("P3: la ayuda con flow activo dice cómo empezar otra feature", () => {

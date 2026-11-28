@@ -13,6 +13,11 @@ export type Phase = {
   readonly name: string
   readonly skill: string
   readonly closes: string
+  /**
+-  Etiqueta CORTA del artefacto para `/flow map` (una sola línea por fase). La prosa completa
+-  vive en `closes`; esto es lo que cabe en el modal sin cortarse.
+   */
+  readonly map: string
   /** Gate that closes this phase. Absent for phases 1-4 (nothing to verify by hand off). */
   readonly gate?: GateName
   /**
@@ -26,14 +31,15 @@ export type Phase = {
 }
 
 export const PHASES: readonly Phase[] = [
-  { n: 1, name: "Entender", skill: "grilling", closes: ".scratch/<feature>/understanding.md aprobado por el usuario", blocks: false },
-  { n: 2, name: "Vocabulario", skill: "domain-modeling", closes: ".scratch/<feature>/glossary.md aprobado por el usuario", blocks: false },
-  { n: 3, name: "Diseño de módulos", skill: "codebase-design", closes: ".scratch/<feature>/design.md aprobado por el usuario", blocks: false },
+  { n: 1, name: "Entender", skill: "grilling", closes: ".scratch/<feature>/understanding.md aprobado por el usuario", map: "understanding.md", blocks: false },
+  { n: 2, name: "Vocabulario", skill: "domain-modeling", closes: ".scratch/<feature>/glossary.md aprobado por el usuario", map: "glossary.md", blocks: false },
+  { n: 3, name: "Diseño de módulos", skill: "codebase-design", closes: ".scratch/<feature>/design.md aprobado por el usuario", map: "design.md", blocks: false },
   {
     n: 4,
     name: "Sondear",
     skill: "prototype",
     closes: "respuesta a una pregunta de diseño anotada en design.md",
+    map: "design.md (pregunta)",
     blocks: false,
   },
   {
@@ -41,6 +47,7 @@ export const PHASES: readonly Phase[] = [
     name: "Especificar",
     skill: "to-spec",
     closes: ".scratch/<feature>/spec.md",
+    map: "spec.md",
     gate: "spec",
     artifact: (feature) => ({ file: `.scratch/${feature}/spec.md` }),
     blocks: true,
@@ -50,6 +57,7 @@ export const PHASES: readonly Phase[] = [
     name: "Trocear",
     skill: "to-tickets",
     closes: "tickets verticales con bloqueos",
+    map: "issues/",
     gate: "tickets",
     artifact: (feature) => ({ dir: `.scratch/${feature}/issues` }),
     blocks: true,
@@ -59,12 +67,13 @@ export const PHASES: readonly Phase[] = [
     name: "Implementar",
     skill: "implement-spec (con tickets) o tdd (sin tickets; siempre en proyectos sin git)",
     closes: "tests en verde",
+    map: "tests en verde",
     gate: "evidence",
     blocks: false,
   },
-  { n: 8, name: "Revisar", skill: "code-review contra el spec", closes: "hallazgos resueltos", gate: "review", blocks: false },
-  { n: 9, name: "Publicar", skill: "pr", closes: "PR con evidencia", gate: "integration", blocks: false },
-  { n: 10, name: "Cerrar", skill: "retro", closes: "lecciones registradas", gate: "retro", blocks: false },
+  { n: 8, name: "Revisar", skill: "code-review contra el spec", closes: "hallazgos resueltos", map: "hallazgos", gate: "review", blocks: false },
+  { n: 9, name: "Publicar", skill: "pr", closes: "PR con evidencia", map: "PR con evidencia", gate: "integration", blocks: false },
+  { n: 10, name: "Cerrar", skill: "retro", closes: "lecciones registradas", map: "lecciones", gate: "retro", blocks: false },
 ]
 
 export const FIRST_PHASE: PhaseNumber = 1
@@ -321,35 +330,37 @@ function wrapWords(text: string, width: number, indent: number, continuationInde
   return lines
 }
 
-// Subcomando en una línea y descripción sangrada debajo, con un bloque en blanco por entrada:
-// en el diálogo de la TUI las líneas largas se cortaban. Las frases clave (/flow start
-// <descripción>, Gates válidos, Alias) se mantienen intactas porque los tests las buscan.
+// Tabular: un subcomando por línea, sin líneas en blanco, para que la ayuda entera quepa en el
+// modal de la TUI. `col` sale del uso más largo, así una fila nueva reajusta la tabla sola.
+// Las frases clave (/flow start <descripción>, Gates válidos, Alias) se mantienen intactas
+// porque los tests las buscan.
 const HELP_ROWS: ReadonlyArray<{ readonly usage: string; readonly description: string }> = [
-  { usage: "(sin argumentos)", description: "arranca en fase 1 con slug provisional (`flow-<sesión>`)" },
-  { usage: "<descripción>", description: "arranca en fase 1 con el slug derivado del texto" },
-  { usage: "start [N] [slug]", description: "arranca/continúa en fase N; `slug` nombra la feature (activa el gate)" },
+  { usage: "(sin argumentos)", description: "fase 1 · slug flow-<sesión>" },
+  { usage: "<descripción>", description: "fase 1 · slug del texto" },
+  { usage: "start [N] [slug]", description: "arranca en N; slug = feature" },
   { usage: "next", description: "avanza a la fase siguiente" },
-  { usage: "back [N]", description: "retrocede N fases (por defecto 1); reabre artefactos" },
-  { usage: "rename <slug>", description: "renombra la feature (mueve .scratch/<slug>/ si existe)" },
-  { usage: "resume [slug]", description: "reactiva el flow parado; opcionalmente adopta otro slug" },
-  { usage: "status", description: "fase, gate pendente, si hay spec y si está activo" },
-  { usage: "map", description: "muestra el mapa completo de las 10 fases" },
-  { usage: "gate <nombre>", description: "cierra el gate y avanza de fase" },
-  { usage: "off", description: "desactiva el flow para esta sesión" },
+  { usage: "back [N]", description: "retrocede N (por defecto 1)" },
+  { usage: "rename <slug>", description: "renombra la feature" },
+  { usage: "resume [slug]", description: "reactiva un flow parado" },
+  { usage: "status", description: "fase, gate, spec y actividad" },
+  { usage: "map", description: "las 10 fases de un vistazo" },
+  { usage: "gate <nombre>", description: "cierra el gate y avanza" },
+  { usage: "off", description: "desactiva en esta sesión" },
   { usage: "help", description: "esta ayuda" },
 ]
+
+const HELP_COLUMN = Math.max(...HELP_ROWS.map((row) => row.usage.length))
 
 export function help(options: { active?: boolean } = {}): string {
   const lines = ["Uso: /flow <subcomando>"]
   for (const row of HELP_ROWS) {
-    lines.push("", row.usage, ...wrapWords(row.description, OUTPUT_WIDTH, 2))
+    lines.push(`  ${row.usage.padEnd(HELP_COLUMN)}  ${row.description}`)
   }
-  lines.push("", ...wrapWords(`Gates válidos: ${VALID_GATES.join(", ")}`, OUTPUT_WIDTH, 0, 2), "Alias: /workflow …")
+  lines.push(...wrapWords(`Gates válidos: ${VALID_GATES.join(", ")}`, OUTPUT_WIDTH, 0, 2), "Alias: /workflow …")
   // P3: con el flow ya en marcha, describir una feature NUEVA necesita `start`; quien acaba
   // de leer la ayuda por un subcomando mal escrito es justo quien lo va a intentar.
   if (options.active) {
     lines.push(
-      "",
       "Para empezar OTRA feature: /flow start <descripción>",
       ...wrapWords("El flow ya está activo: una descripción suelta no arranca otra.", OUTPUT_WIDTH, 0),
     )
@@ -361,15 +372,19 @@ export function badGateMessage(name: string): string {
   return `Gate desconocido "${name}". Gates válidos: ${VALID_GATES.join(", ")}. No avanzo de fase.`
 }
 
-/** `N Nombre — skill` en una línea y el cierre sangrado debajo: en el diálogo de `/flow map` las
--  diez filas largas se cortaban al leer. */
+/** Una línea por fase (`N Nombre · skill → artefacto`), más `  gate:` en las seis fases con gate.
+-  La skill se recorta a su primer token (la fase 7 es una frase entera) y su texto completo sigue
+-  imprimiéndose en `phaseBrief`; el artefacto sale de `map`, no de parsear la prosa `closes`. */
 function summaryLines(entry: Phase): string[] {
-  const head = wrapWords(`${entry.n} ${entry.name} — ${entry.skill}`, OUTPUT_WIDTH, 0)
-  return [...head, ...wrapWords(`→ cierra con: ${entry.closes}`, OUTPUT_WIDTH, 2)]
+  const skill = entry.skill.trim().split(/\s+/)[0]
+  const lines = [`${entry.n} ${entry.name} · ${skill} → ${entry.map}`]
+  if (entry.gate) lines.push(`  gate: ${entry.gate}`)
+  return lines
 }
 
 export function phaseMap(): string {
-  return PHASES.flatMap(summaryLines).join("\n")
+  const header = `/flow map · rutas bajo .scratch/<feature>/`
+  return [header, ...PHASES.flatMap(summaryLines)].join("\n")
 }
 
 /**

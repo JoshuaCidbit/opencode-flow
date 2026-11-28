@@ -129,6 +129,17 @@ tickets (A2 + A10 + Gate B + C1/C2/C7). Etiqueta pendiente de la prueba manual e
   contra sus tipos); si un runtime futuro los disparara ambos, habría texto repetido, nunca estado corrupto.
   No hay marcador de deduplicación; se deja como limitación conocida.
 
+## 0.3.8
+- `help()` pasa a formato tabular: un subcomando por línea (uso alineado + descripción corta), sin
+  líneas en blanco, 16 líneas (19 con el aviso de otra feature), máximo 48/52 caracteres. La ayuda
+  entera cabe en el modal de la TUI sin cortarse.
+- `phaseMap()` imprime una línea por fase (`N Nombre · skill → artefacto`) más `  gate: <nombre>` en
+  las seis fases con gate, con cabecera de rutas: 17 líneas y máximo 49 caracteres, sin líneas en
+  blanco entre fases. El artefacto sale de un campo corto nuevo por fase (`Phase.map`), no de parsear
+  la prosa `closes` (que sigue intacta para el contrato y `phaseBrief`); la skill larga de la fase 7
+  se recorta a `implement-spec` sólo en el mapa y sigue completa en `phaseBrief`.
+- Guardarraíl: ningún test deja pasar una salida de más de 54 caracteres, más de 20 líneas o con
+  líneas en blanco.
 ## 0.3.7
 - `/flow` sin argumentos arranca el pipeline en fase 1 (slug provisional `flow-<sesión>`) en vez de
   mostrar la ayuda: el texto viaja vacío y `parseCommand("")` ya lo interpreta como arranque.
