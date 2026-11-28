@@ -1,7 +1,8 @@
 import { readFile } from "node:fs/promises"
 import { existsSync, readFileSync, readdirSync, renameSync } from "node:fs"
-import { dirname, join } from "node:path"
+import { dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
+import { homedir } from "node:os"
 import { Plugin } from "@opencode/plugin"
 import {
   FIRST_PHASE,
@@ -228,6 +229,25 @@ export function snapshotAllow(projectRoot: string): string[] {
   return ALLOWABLE_PATHS.filter((name) => existsSync(join(projectRoot, name)))
 }
 
+/**
+ * Raíz donde viven `.flow-feature` y `.scratch/`. En un repo Git real manda
+ * `project.directory` (el workspace puede ser un subdirectorio como `src/`).
+ * Pero cuando `project.directory` es `$HOME` —carpeta suelta con dotfiles Git en
+ * casa— se usa el directorio de trabajo: JAMÁS se ensucia `~`.
+ * Comparación normalizada con `resolve()`: el host puede entregar `~/` con barra final.
+ */
+export function resolveProjectRoot(
+  location: { directory?: unknown; project?: { directory?: unknown } } | undefined,
+): string {
+  const cwd = typeof location?.directory === "string" && location.directory ? resolve(location.directory) : process.cwd()
+  const proj =
+    typeof location?.project?.directory === "string" && location.project.directory
+      ? resolve(location.project.directory)
+      : undefined
+  if (!proj || proj === resolve(homedir())) return cwd
+  return proj
+}
+
 // The narration line this contract asks for, e.g. "[flow] fase 5 · gate pendiente: evidencia".
 const STATE_RE = /\[flow\]\s*fase\s*(\d+)\s*·\s*gate pendiente:\s*([^\n]+)/gi
 const UNKNOWN_PHASE = "fase desconocida (revisar historial)"
@@ -359,7 +379,9 @@ export default Plugin.define({
     const registrations: Disposable[] = []
 
     // Artefact paths resolve against the project, so the gate survives a different cwd.
-    const projectRoot = String(ctx.location?.project?.directory ?? ctx.location?.directory ?? process.cwd())
+    // Regla: repo Git real => raíz del repo; project.directory === $HOME => directorio de
+    // trabajo (una carpeta suelta con dotfiles Git en casa nunca escribe en `~`).
+    const projectRoot = resolveProjectRoot(ctx.location)
 
     const storage = ctx.storage as unknown as StorageLike | undefined
     if (!storage) {

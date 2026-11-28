@@ -129,6 +129,16 @@ tickets (A2 + A10 + Gate B + C1/C2/C7). Etiqueta pendiente de la prueba manual e
   contra sus tipos); si un runtime futuro los disparara ambos, habría texto repetido, nunca estado corrupto.
   No hay marcador de deduplicación; se deja como limitación conocida.
 
+## 0.3.9
+- Raíz del proyecto: `projectRoot` sale ahora de `resolveProjectRoot(ctx.location)`. En un repo Git
+  real manda `project.directory` (el workspace puede ser un subdirectorio como `src/`), pero si
+  `project.directory` es `$HOME` —una carpeta suelta con dotfiles Git en casa— se usa el directorio
+  de trabajo: `.flow-feature` y `.scratch/` jamás se escriben en `~`.
+- La comparación con `$HOME` va normalizada (`resolve()`), así da igual que el host entregue la ruta
+  con barra final. Test unitario del caso `project.directory === homedir()` + `directory: /tmp/prueba`
+  y del repo real con workspace en subcarpeta.
+- `.gitignore` cubre los artefactos de ejecución `.flow-feature` y `.scratch/`.
+
 ## 0.3.8
 - `help()` pasa a formato tabular: un subcomando por línea (uso alineado + descripción corta), sin
   líneas en blanco, 16 líneas (19 con el aviso de otra feature), máximo 48/52 caracteres. La ayuda
