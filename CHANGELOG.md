@@ -129,6 +129,17 @@ tickets (A2 + A10 + Gate B + C1/C2/C7). Etiqueta pendiente de la prueba manual e
   contra sus tipos); si un runtime futuro los disparara ambos, habría texto repetido, nunca estado corrupto.
   No hay marcador de deduplicación; se deja como limitación conocida.
 
+## 0.3.10
+- Raíz POR SESIÓN: `ctx.location` es el directorio global con el que arrancó el servidor (normalmente
+  `$HOME`), pero el proyecto real vive en `Session.Info.location.directory`. `resolveSessionRoot(sessionID)`
+  consulta `ctx.session.get({ sessionID })` y usa ese directorio; `.flow-feature` y `.scratch/` dejan de
+  escribirse en la raíz global cuando la sesión pertenece a otro proyecto.
+- Se mantiene la protección contra `$HOME`: una sesión anclada en `~` cae al fallback, igual que cuando
+  `project.directory` es el `.git` global de casa. El fallback también cubre `ctx.session.get` ausente
+  (mocks de tests) o que no devuelve `location.directory`, sin romper runtimes ni tests viejos.
+- Test end-to-end con `ctx.location = { directory: homedir() }` y `session.get` devolviendo
+  `/tmp/pruebas_opencode`: verifica que `.flow-feature` se escribe ahí y nunca en `~`.
+
 ## 0.3.9
 - Raíz del proyecto: `projectRoot` sale ahora de `resolveProjectRoot(ctx.location)`. En un repo Git
   real manda `project.directory` (el workspace puede ser un subdirectorio como `src/`), pero si

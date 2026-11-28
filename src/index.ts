@@ -378,10 +378,39 @@ export default Plugin.define({
 
     const registrations: Disposable[] = []
 
-    // Artefact paths resolve against the project, so the gate survives a different cwd.
-    // Regla: repo Git real => raíz del repo; project.directory === $HOME => directorio de
-    // trabajo (una carpeta suelta con dotfiles Git en casa nunca escribe en `~`).
-    const projectRoot = resolveProjectRoot(ctx.location)
+    // `ctx.location` es el directorio GLOBAL con el que arrancó el servidor (normalmente
+    // `$HOME`), no el del proyecto de cada sesión: ese vive en
+    // `Session.Info.location.directory`. Sin `session.get` utilizable (mocks de tests),
+    // caemos al location global de siempre para no romper nada.
+    const fallbackRoot = resolveProjectRoot(ctx.location)
+
+    /**
+     * Raíz del proyecto PARA UNA SESIÓN. Consulta `ctx.session.get` y reaplica la misma
+     * protección contra `$HOME`: una sesión anclada en `~` nunca escribe artefactos en `~`.
+     * Si la API no existe, falla o no devuelve un directorio utilizable, usa `fallbackRoot`.
+     */
+    const resolveSessionRoot = async (sessionID: string): Promise<string> => {
+      const get = ctx.session?.get
+      if (typeof get !== "function") return fallbackRoot
+      try {
+        const info = (await ctx.session.get({ sessionID })) as
+          | { location?: { directory?: unknown }; directory?: unknown }
+          | undefined
+        const sessionDir =
+          typeof info?.location?.directory === "string" && info.location.directory
+            ? info.location.directory
+            : typeof info?.directory === "string" && info.directory
+              ? info.directory
+              : undefined
+        if (!sessionDir) return fallbackRoot
+        if (resolve(sessionDir) === resolve(homedir())) return fallbackRoot
+        // `resolveProjectRoot` sigue prefiriendo la raíz del repo Git cuando existe; si
+        // `project.directory` es el `.git` global de `$HOME`, lo descarta y usa `sessionDir`.
+        return resolveProjectRoot({ directory: sessionDir, project: ctx.location?.project })
+      } catch {
+        return fallbackRoot
+      }
+    }
 
     const storage = ctx.storage as unknown as StorageLike | undefined
     if (!storage) {
@@ -422,7 +451,8 @@ export default Plugin.define({
       resolved: { state: FlowState; ownerID: string } | undefined,
     ): Promise<{ state: FlowState; ownerID: string; wrote: boolean } | undefined> => {
       if (!resolved || !storage) return resolved ? { ...resolved, wrote: false } : undefined
-      const next = advance(resolved.state, (fase, feature) => satisfied(fase, feature, projectRoot), LAST_PHASE)
+      const root = await resolveSessionRoot(resolved.ownerID)
+      const next = advance(resolved.state, (fase, feature) => satisfied(fase, feature, root), LAST_PHASE)
       const committed = await commitAdvance(storage, resolved.ownerID, resolved.state, next)
       // Punto (b): el entry visible se refresca en CADA cambio de estado, incluido el
       // auto-avance. Si el runtime no lo expone, syncStateEntry devuelve false y seguimos.
@@ -438,12 +468,12 @@ export default Plugin.define({
     // `/flow` is a user act, not a model decision. Same logic for both names: there is no alias field.
     if (ctx.command) {
       const execute = async (input: { sessionID: string; prompt?: unknown }): Promise<void> => {
-        const root = input.prompt
+        const prompt = input.prompt
         const text =
-          typeof root === "string"
-            ? root
-            : typeof (root as { text?: unknown } | undefined)?.text === "string"
-              ? (root as { text: string }).text
+          typeof prompt === "string"
+            ? prompt
+            : typeof (prompt as { text?: unknown } | undefined)?.text === "string"
+              ? (prompt as { text: string }).text
               : ""
         // A5: lectura pura -> avance explícito. La fase ya viene actualizada.
         const resolved = await readState(input.sessionID)
@@ -451,6 +481,9 @@ export default Plugin.define({
         // A3: escrituras al dueño; el hijo nunca es dueño del estado.
         const owner = moved?.ownerID ?? input.sessionID
         const previous = moved?.state
+        // Los artefactos se resuelven contra el directorio REAL de la sesión, no contra
+        // `ctx.location` (que es el directorio global con el que arrancó el servidor).
+        const root = await resolveSessionRoot(owner)
         // P3: `active` decide si un texto raro es un subcomando mal escrito (ayuda) o la
         // descripción de una feature nueva. Se lee del estado YA resuelto; la rama de ayuda
         // no escribe nada, así que esta lectura no es un efecto.
@@ -545,7 +578,7 @@ export default Plugin.define({
               await reply(ctx.session as never, input.sessionID, msg)
               return
             }
-            const requirement = gateRequirement(previous.fase, previous.feature, projectRoot, previous.ticketsOpted)
+            const requirement = gateRequirement(previous.fase, previous.feature, root, previous.ticketsOpted)
             const summary = [
               contextSummary(previous),
               requirement ?? "gate: declarativo",
@@ -592,19 +625,19 @@ export default Plugin.define({
             const gate = entry?.gate
             // Gate B: se congela lo que EXISTÍA ahora. Si se crea CONTEXT.md después,
             // no se cuela: el gate no se abre a posteriori.
-            const allow = snapshotAllow(projectRoot)
+            const allow = snapshotAllow(root)
             // C1: sin slug explícito se usa el provisional del sessionID. Así el gate
             // funciona desde el primer turno sin obligar a bautizar la feature.
             const explicit = parsed.feature
             // Punto (e): si no hay estado ni slug explícito pero hay UN marcador en disco,
             // se OFRECE retomarlo (adoptando el slug) en vez de arrancar una feature nueva
             // inventada. Es la única huella de un flow anterior en este proyecto.
-            const marker = !explicit && !previous ? readFeatureMarker(projectRoot) : undefined
+            const marker = !explicit && !previous ? readFeatureMarker(root) : undefined
             const feature = explicit ?? previous?.feature ?? marker?.slug ?? provisionalSlug(input.sessionID)
             const provisional = !explicit && !previous?.feature && !marker
             const topic = parsed.topic ?? (feature === previous?.feature ? previous?.topic : undefined)
             // Uniforme con resume: si ya hay tickets en disco, se adoptan (lo escrito manda).
-            const ticketsOpted = previous?.ticketsOpted ?? (adoptsTickets({ feature }, projectRoot) ? true : undefined)
+            const ticketsOpted = previous?.ticketsOpted ?? (adoptsTickets({ feature }, root) ? true : undefined)
             await commit({
               fase: parsed.fase,
               ...(gate ? { gate } : {}),
@@ -616,7 +649,7 @@ export default Plugin.define({
               active: true,
             })
             // Punto (e): el marcador en la raíz deja huella en disco para retomar sin storage.
-            writeFeatureMarker(projectRoot, feature)
+            writeFeatureMarker(root, feature)
             const offer = marker ? `[flow] he encontrado .flow-feature: retomo "${marker.slug}" (creado ${marker.createdAt}).\n` : ""
             await notify(
               "start",
@@ -648,7 +681,7 @@ export default Plugin.define({
             // tickets SÍ son requisito: el usuario eligió el camino con tickets. Pero un
             // `false` explícito (resume en 6/7 sin tickets) se conserva: camino tdd.
             // El tri-estado evita que un resume/start posterior convierta tdd en compromiso.
-            const opted = nextTicketsOpted(previous, projectRoot)
+            const opted = nextTicketsOpted(previous, root)
             await commit({
               fase: next,
               ...(entry?.gate ? { gate: entry.gate } : {}),
@@ -683,7 +716,7 @@ export default Plugin.define({
             const target = Math.max(FIRST_PHASE, previous.fase - parsed.steps)
             const entry = phase(target)
             // Punto 4: retroceder también es un nuevo punto de partida: se recalcula la foto.
-            const allow = snapshotAllow(projectRoot)
+            const allow = snapshotAllow(root)
             await commit({
               fase: target,
               ...(entry?.gate ? { gate: entry.gate } : {}),
@@ -719,8 +752,8 @@ export default Plugin.define({
             let moved = false
             let conflict = false
             if (oldFeature && oldFeature !== newFeature) {
-              const from = join(projectRoot, ".scratch", oldFeature)
-              const to = join(projectRoot, ".scratch", newFeature)
+              const from = join(root, ".scratch", oldFeature)
+              const to = join(root, ".scratch", newFeature)
               if (existsSync(from)) {
                 if (existsSync(to)) conflict = true
                 else {
@@ -756,14 +789,14 @@ export default Plugin.define({
           case "resume": {
             // Punto (e): sin sesión previa, se mira el marcador `.flow-feature` del proyecto
             // y la fase se DEDUCE de los artefactos en disco en vez de adivinarse.
-            const marker = parsed.feature ? undefined : readFeatureMarker(projectRoot)
+            const marker = parsed.feature ? undefined : readFeatureMarker(root)
             const feature = parsed.feature ?? previous?.feature ?? marker?.slug ?? provisionalSlug(input.sessionID)
             const provisional = !parsed.feature && !previous?.feature && !marker
             const topic = !parsed.feature || parsed.feature === previous?.feature ? previous?.topic : undefined
             // Estado en storage MANDA sobre la deducción: si hay estado, su fase es la última
             // decisión explícita del usuario (next/back/gate), no una conjetura por artefactos.
             // Sólo sin estado se deduce, y entonces se dice qué se dedujo y por qué.
-            const deduction = deducePhaseInfo(projectRoot, feature)
+            const deduction = deducePhaseInfo(root, feature)
             const fromState = previous?.fase !== undefined
             const fase = previous?.fase ?? (feature ? deduction.fase : FIRST_PHASE)
             // Que un artefacto exista en disco NO significa que estuviera aprobado: pudo ser
@@ -780,13 +813,13 @@ export default Plugin.define({
             // Punto 4: el resume es un NUEVO punto de partida, así que la foto se recalcula.
             // Si se reutilizara `previous.allow`, un flow retomado tras crear CONTEXT.md
             // arrastraría una foto vieja y el gate quedaría cerrado sin motivo.
-            const allow = snapshotAllow(projectRoot)
+            const allow = snapshotAllow(root)
             // Puerta 7: `false` explícito significa "retomé ya en 6/7 sin tickets: camino tdd".
             // Así un `/flow next` posterior desde la 6 deducida no promete tickets inexistentes.
             // Retomar por debajo de la 6 no fija nada: dejar 6→7 sigue siendo el camino con tickets.
             const ticketsOpted = resumeTicketsOpted(
               { fase, feature, ...(previous?.ticketsOpted === undefined ? {} : { ticketsOpted: previous.ticketsOpted }) },
-              projectRoot,
+              root,
               Boolean(previous),
             )
             await commit({
@@ -799,7 +832,7 @@ export default Plugin.define({
               allow,
               active: true,
             })
-            writeFeatureMarker(projectRoot, feature)
+            writeFeatureMarker(root, feature)
             await notify(
               "resume",
               `opencode-flow · Retomado en Fase ${fase}`,
@@ -915,12 +948,14 @@ export default Plugin.define({
           }
 
           // `evaluate`: toda la política de fases y de rutas vive en gate.ts.
-          const state = resolved?.state
-          if (!state) return
-          const target = writeTarget(tool, (event as { input?: unknown }).input, projectRoot)
+          if (!resolved?.state) return
+          const state = resolved.state
+          // La raíz del gate es la de la sesión que escribe, no la global del servidor.
+          const root = await resolveSessionRoot(resolved.ownerID)
+          const target = writeTarget(tool, (event as { input?: unknown }).input, root)
           const verdict = verdictFor(
             {
-              projectRoot,
+              projectRoot: root,
               fase: state.fase,
               ...(state.feature ? { feature: state.feature } : {}),
               ...(state.allow ? { allow: state.allow } : {}),
