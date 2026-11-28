@@ -8,6 +8,9 @@
 //      sesión. Se usa como fuente de verdad del estado visible.
 //   2. `ctx.session.synthetic({ sessionID, text, resume })` — mensaje que el modelo lee
 //      como entrada del usuario, sin que este comando despierte un turno (`resume:false`).
+//   3. `ctx.session.prompt({ sessionID, text, resume })` — vía preferente cuando la respuesta
+//      DEBE arrancar el turno (`resume:true`: start/next/back/gate/resume). Si no existe
+//      (mock que sólo expone `synthetic`), se cae a synthetic con `resume:true`.
 //
 // Verificado por API en un servidor 2.4.2 aislado (el entry aparece, se refresca y se borra;
 // `resume:false` cuesta 0 tokens). Lo único NO verificado es que el TUI pinte el entry.
@@ -106,6 +109,10 @@ export async function syncStateEntry(
  * turno, sin que este comando lo despierte.
  *
  * `resume:true` queda disponible para el raro caso en que la respuesta DEBA iniciar trabajo.
+ * En ese caso se prefiere `prompt()`: es la vía que arranca el turno del asistente para que
+ * empiece a trabajar en la fase (inserta un mensaje de usuario en la bandeja y lo resume).
+ * Si el runtime/mock no expone `prompt()` (o lanza), se cae a `synthetic()` con `resume:true`,
+ * que deja el mensaje en la bandeja sin despertar el turno.
  * Nunca lanza: un comando que revienta en la cara del usuario es peor que uno que no responde.
  */
 export async function reply(
@@ -115,19 +122,41 @@ export async function reply(
   options: { resume?: boolean } = {},
 ): Promise<VisibilityResult> {
   const resume = options.resume ?? false
+  const prompt = session?.prompt
   const synthetic = session?.synthetic
+  // resume:true DEBE iniciar trabajo: prompt() primero. Un mock que sólo tenga `synthetic`
+  // (tests unitarios del runtime) sigue funcionando por el fallback de abajo.
+  if (resume) {
+    if (typeof prompt === "function") {
+      try {
+        await prompt.call(session, { sessionID, text, resume: true })
+        return { via: "prompt", entryUpdated: false }
+      } catch {
+        // Cae a synthetic(): la respuesta es más importante que el mecanismo.
+      }
+    }
+    if (typeof synthetic === "function") {
+      try {
+        await synthetic.call(session, { sessionID, text, resume: true })
+        return { via: "synthetic", entryUpdated: false }
+      } catch {
+        return { via: "none", entryUpdated: false }
+      }
+    }
+    return { via: "none", entryUpdated: false }
+  }
+  // resume:false es informativo y cuesta 0 tokens: synthetic() primero, prompt() de fallback.
   if (typeof synthetic === "function") {
     try {
-      await synthetic.call(session, { sessionID, text, resume })
+      await synthetic.call(session, { sessionID, text, resume: false })
       return { via: "synthetic", entryUpdated: false }
     } catch {
       // Cae a prompt() más abajo: la respuesta es más importante que el mecanismo.
     }
   }
-  const prompt = session?.prompt
   if (typeof prompt === "function") {
     try {
-      await prompt.call(session, { sessionID, text, resume })
+      await prompt.call(session, { sessionID, text, resume: false })
       return { via: "prompt", entryUpdated: false }
     } catch {
       return { via: "none", entryUpdated: false }

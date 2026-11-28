@@ -129,6 +129,9 @@ tickets (A2 + A10 + Gate B + C1/C2/C7). Etiqueta pendiente de la prueba manual e
   contra sus tipos); si un runtime futuro los disparara ambos, habría texto repetido, nunca estado corrupto.
   No hay marcador de deduplicación; se deja como limitación conocida.
 
+## 0.3.6
+- Los comandos de transición (`start`, `next`, `back`, `gate`, `resume`) despachan vía `session.prompt` con `resume: true` para iniciar de inmediato el turno del asistente en la fase activa, manteniendo `synthetic` a 0 tokens para `status`, `map`, `help`, `off` y `rename`.
+
 ## 0.3.5
 - Soporte para `/flow <descripción|slug>` de 1+ palabras y `/flow start <descripción>` sin falsos positivos de typo.
 

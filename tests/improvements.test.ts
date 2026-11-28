@@ -185,3 +185,58 @@ test("v0.3.2: comandos de arranque/avance despiertan turno (resume:true) y consu
   await cmdHandler({ sessionID: "s1", prompt: "resume mi-feature" })
   assert.equal(calls.at(-1)?.resume, true, "resume debe usar resume:true")
 })
+
+test("v0.3.6: con prompt disponible, los comandos de transición arrancan turno vía prompt", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "flow-prompt-"))
+  const store = new Map<string, unknown>()
+  const syntheticCalls: Array<{ text?: string; resume?: boolean }> = []
+  const promptCalls: Array<{ text?: string; resume?: boolean }> = []
+  let cmdHandler: ((input: { sessionID: string; prompt?: unknown }) => Promise<void>) | undefined
+
+  await plugin.setup({
+    location: { project: { directory: dir } },
+    options: {},
+    storage: {
+      get: async (k: string) => store.get(k),
+      set: async (k: string, v: unknown) => { store.set(k, v) },
+    },
+    logger: { error: () => undefined, debug: () => undefined },
+    session: {
+      get: async () => undefined,
+      hook: async () => ({ dispose: async () => undefined }),
+      instructions: {
+        entry: {
+          put: async () => undefined,
+          remove: async () => undefined,
+        },
+      },
+      synthetic: async (input: { text?: string; resume?: boolean }) => {
+        syntheticCalls.push(input)
+      },
+      prompt: async (input: { text?: string; resume?: boolean }) => {
+        promptCalls.push(input)
+      },
+    },
+    tool: { hook: async () => ({ dispose: async () => undefined }) },
+    command: {
+      transform: async (apply: (ed: { add: (cmd: { execute: (input: { sessionID: string; prompt?: unknown }) => Promise<void> }) => void }) => void) => {
+        apply({ add: (cmd) => { cmdHandler = cmd.execute } })
+        return { dispose: async () => undefined }
+      },
+    },
+    skill: { transform: async () => ({ dispose: async () => undefined }) },
+  } as never)
+
+  assert.ok(cmdHandler, "comando /flow registrado")
+
+  await cmdHandler({ sessionID: "s1", prompt: "mi feature" })
+  assert.equal(promptCalls.at(-1)?.resume, true, "start debe arrancar turno vía prompt")
+  assert.equal(syntheticCalls.length, 0, "start no debe dejar el texto también en synthetic")
+
+  await cmdHandler({ sessionID: "s1", prompt: "status" })
+  assert.equal(syntheticCalls.at(-1)?.resume, false, "status debe seguir en synthetic a 0 tokens")
+  assert.equal(promptCalls.length, 1, "status no debe arrancar turno")
+
+  await cmdHandler({ sessionID: "s1", prompt: "gate spec" })
+  assert.equal(promptCalls.at(-1)?.resume, true, "gate debe arrancar turno vía prompt")
+})

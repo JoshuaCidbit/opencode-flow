@@ -73,6 +73,42 @@ test("(a) reply devuelve none si no hay nada y nunca lanza", async () => {
   assert.equal(empty.via, "none")
 })
 
+// (f) resume:true prioriza prompt (arranca el turno) --------------------------------
+
+test("(f) resume:true prioriza prompt; resume:false sigue usando synthetic (0 tokens)", async () => {
+  const capture: Capture = { entries: new Map(), synthetics: [], prompts: [] }
+
+  const transition = await reply(session({}, capture), S, "hola", { resume: true })
+  assert.equal(transition.via, "prompt")
+  assert.deepEqual(capture.prompts, [{ sessionID: S, text: "hola", resume: true }])
+  assert.equal(capture.synthetics.length, 0, "no debe duplicar el texto en synthetic")
+
+  const informational = await reply(session({}, capture), S, "status", { resume: false })
+  assert.equal(informational.via, "synthetic")
+  assert.deepEqual(capture.synthetics, [{ sessionID: S, text: "status", resume: false }])
+  assert.equal(capture.prompts.length, 1, "resume:false no debe tocar prompt")
+})
+
+test("(f) resume:true cae a synthetic si prompt no existe", async () => {
+  const capture: Capture = { entries: new Map(), synthetics: [], prompts: [] }
+  const result = await reply(session({ prompt: undefined }, capture), S, "hola", { resume: true })
+  assert.equal(result.via, "synthetic")
+  assert.deepEqual(capture.synthetics, [{ sessionID: S, text: "hola", resume: true }])
+  assert.equal(capture.prompts.length, 0)
+})
+
+test("(f) resume:true cae a synthetic si prompt lanza", async () => {
+  const capture: Capture = { entries: new Map(), synthetics: [], prompts: [] }
+  const result = await reply(
+    session({ prompt: async () => { throw new Error("prompt no soportado") } }, capture),
+    S,
+    "hola",
+    { resume: true },
+  )
+  assert.equal(result.via, "synthetic")
+  assert.deepEqual(capture.synthetics, [{ sessionID: S, text: "hola", resume: true }])
+})
+
 // (b) instructions entry ----------------------------------------------------------
 
 test("(b) syncStateEntry publica la key estable con el estado", async () => {
