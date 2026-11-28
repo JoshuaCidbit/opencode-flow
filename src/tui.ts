@@ -186,7 +186,10 @@ export function setupTui(ctx: TuiPluginContext): () => void {
       return { id: list[0].id, wasNewSession: false }
     }
     if (typeof ctx.client?.session?.create === "function") {
-      const created = await ctx.client.session.create({})
+      // + New session: `SessionCreateInput` (2.4.2) sólo entiende `location.directory`; mandar
+      // `directory` plano se ignora y la sesión nace en el directorio del SERVIDOR ($HOME),
+      // escribiendo `.flow-feature` en `~`. Anclarla al cwd del cliente TUI lo evita.
+      const created = await ctx.client.session.create({ location: { directory: process.cwd() } })
       const id = created?.id ?? created?.data?.id
       if (typeof id === "string" && id.length > 0) {
         ctx.ui?.router?.navigate?.({ type: "session", sessionID: id })

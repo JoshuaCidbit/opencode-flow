@@ -248,6 +248,45 @@ export function resolveProjectRoot(
   return proj
 }
 
+/**
+ * Directorio de una sesión a partir de la respuesta de `ctx.session.get`.
+ *
+ * El runtime envuelve la sesión: puede llegar `{ data: { location, subpath } }` o la forma
+ * plana `{ location, subpath }`. Además, `Session.Info.location.directory` puede YA incluir
+ * el `subpath` (medido en 2.4.2: sesión con `subpath: "skills"` y
+ * `location.directory: /home/joshua/skills/skills`), así que sólo se concatena cuando no
+ * termina ya en él; concatenar a ciegas daría `/home/joshua/skills/skills/skills`.
+ *
+ * Devuelve `undefined` si no hay directorio utilizable, para que el llamador caiga al fallback.
+ */
+export function sessionDirectory(info: unknown): string | undefined {
+  const envelope = (info ?? {}) as { data?: unknown }
+  const raw = (envelope.data ?? info) as
+    | { location?: { directory?: unknown }; directory?: unknown; subpath?: unknown }
+    | undefined
+  if (!raw || typeof raw !== "object") return undefined
+
+  const candidate =
+    typeof raw.location?.directory === "string" && raw.location.directory
+      ? raw.location.directory
+      : typeof raw.directory === "string" && raw.directory
+        ? raw.directory
+        : undefined
+  if (!candidate) return undefined
+
+  const subpath = typeof raw.subpath === "string" && raw.subpath ? raw.subpath : undefined
+  if (!subpath) return candidate
+
+  const base = resolve(candidate)
+  const parts = base.split("/").filter(Boolean)
+  const wanted = subpath.split("/").filter((segment) => segment && segment !== "." && segment !== "..")
+  if (wanted.length === 0) return base
+  const tail = parts.slice(-wanted.length)
+  // El último `wanted.length` tramo del directorio ya ES el subpath (ej. `.../skills/skills`).
+  const already = wanted.every((segment, index) => tail[index] === segment)
+  return already ? base : resolve(base, subpath)
+}
+
 // The narration line this contract asks for, e.g. "[flow] fase 5 · gate pendiente: evidencia".
 const STATE_RE = /\[flow\]\s*fase\s*(\d+)\s*·\s*gate pendiente:\s*([^\n]+)/gi
 const UNKNOWN_PHASE = "fase desconocida (revisar historial)"
@@ -393,16 +432,11 @@ export default Plugin.define({
       const get = ctx.session?.get
       if (typeof get !== "function") return fallbackRoot
       try {
-        const info = (await ctx.session.get({ sessionID })) as
-          | { location?: { directory?: unknown }; directory?: unknown }
-          | undefined
-        const sessionDir =
-          typeof info?.location?.directory === "string" && info.location.directory
-            ? info.location.directory
-            : typeof info?.directory === "string" && info.directory
-              ? info.directory
-              : undefined
+        const info = await ctx.session.get({ sessionID })
+        const sessionDir = sessionDirectory(info)
         if (!sessionDir) return fallbackRoot
+        // `subpath` no está: seguimos en la raíz global. Con `subpath` (p. ej. `~/pruebas_opencode`
+        // donde `~` tiene el `.git`) el directorio ya NO es `~`, así que no hace falta fallback.
         if (resolve(sessionDir) === resolve(homedir())) return fallbackRoot
         // `resolveProjectRoot` sigue prefiriendo la raíz del repo Git cuando existe; si
         // `project.directory` es el `.git` global de `$HOME`, lo descarta y usa `sessionDir`.

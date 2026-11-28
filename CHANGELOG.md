@@ -129,6 +129,25 @@ tickets (A2 + A10 + Gate B + C1/C2/C7). Etiqueta pendiente de la prueba manual e
   contra sus tipos); si un runtime futuro los disparara ambos, habría texto repetido, nunca estado corrupto.
   No hay marcador de deduplicación; se deja como limitación conocida.
 
+## 0.3.11
+- `subpath` en la raíz por sesión: un proyecto sin `.git` propio dentro de la carpeta Git de `~`
+  (p. ej. `~/pruebas_opencode`) devuelve `Session.location.directory === $HOME`, así que v0.3.10 lo
+  confundía con el fallback y volvía a escribir en `~`. `sessionDirectory()` reconstruye la raíz con
+  el `subpath` top-level de `Session.Info` y `.flow-feature`/`.scratch/` caen en el subdirectorio.
+- Desempaquetado `{ data }`: el SDK envuelve la respuesta de `session.get` (medido en 2.4.2 vía
+  `GET /api/session/<id>`). Sin desenvolverlo, `location.directory` no se veía y siempre se caía al
+  fallback. El helper acepta también la forma plana, para no romper mocks ni runtimes viejos.
+- Sin duplicar: hay sesiones cuyo `location.directory` YA incluye el `subpath` (medido:
+  `subpath: "skills"` con `directory: /home/joshua/skills/skills`). Si el directorio termina ya en el
+  subpath se respeta; concatenar a ciegas daría `.../skills/skills/skills`.
+- TUI "+ New session": `ctx.client.session.create` recibe `{ location: { directory: process.cwd() } }`.
+  `SessionCreateInput` (2.4.2) ignora un `directory` plano, así que la sesión nacía en el directorio
+  del SERVIDOR (`$HOME`) — de ahí las sesiones ancladas en `~`. Ahora nace en el cwd del cliente TUI.
+- Tests: 5 unitarios sobre `sessionDirectory` (sobre `{ data }`, forma plana, ya-incluido, subpath
+  inválido, sin directorio) + 1 end-to-end con `location.directory === $HOME` y `subpath`, verificando
+  el marcador en el subdirectorio. Los tests "nunca ~" comparan una huella del `.flow-feature` de `~`
+  en vez de exigir que esté limpio: un residuo del bug ya no los hace fallar en falso.
+
 ## 0.3.10
 - Raíz POR SESIÓN: `ctx.location` es el directorio global con el que arrancó el servidor (normalmente
   `$HOME`), pero el proyecto real vive en `Session.Info.location.directory`. `resolveSessionRoot(sessionID)`

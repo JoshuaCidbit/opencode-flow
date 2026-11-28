@@ -65,6 +65,7 @@ test("v0.3.7: dispatchFlow manda text vacío en /flow y en comando vacío", asyn
 
 test("v0.3.7: crea la sesión desde + New session y espera un tick antes de enviar", async () => {
   const seen: Array<{ sessionID: string; name: string; text: string }> = []
+  const created: Array<Record<string, unknown> | undefined> = []
   let navigated: string | undefined
   let startedAt = 0
   let commandAt = Number.POSITIVE_INFINITY
@@ -72,7 +73,10 @@ test("v0.3.7: crea la sesión desde + New session y espera un tick antes de envi
   const h = harness({
     client: {
       session: {
-        create: async () => ({ id: "ses_new" }),
+        create: async (input?: Record<string, unknown>) => {
+          created.push(input)
+          return { id: "ses_new" }
+        },
         command: async (input: { sessionID: string; name: string; text: string }) => {
           commandAt = Date.now() - startedAt
           seen.push(input)
@@ -94,6 +98,8 @@ test("v0.3.7: crea la sesión desde + New session y espera un tick antes de envi
   await h.run("/flow")
 
   assert.equal(navigated, "ses_new")
+  // Sin esto la sesión nace en el directorio del servidor ($HOME) y el flow escribe en `~`.
+  assert.deepEqual(created, [{ location: { directory: process.cwd() } }])
   assert.deepEqual(seen, [{ sessionID: "ses_new", name: "flow", text: "" }])
   assert.ok(commandAt >= 80, `esperó ~80ms antes de enviar (esperó ${commandAt}ms)`)
 

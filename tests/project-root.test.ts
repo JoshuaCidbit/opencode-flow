@@ -3,9 +3,48 @@ import assert from "node:assert/strict"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { homedir, tmpdir } from "node:os"
 import { join } from "node:path"
-import plugin, { resolveProjectRoot } from "../src/index.ts"
+import plugin, { resolveProjectRoot, sessionDirectory } from "../src/index.ts"
 
-test('raíz: project.directory === $HOME + directory "/tmp/prueba" -> directory, nunca ~', () => {
+// --- Desempaquetado de Session.Info -----------------------------------------------------
+// `ctx.session.get` envuelve la sesión en `{ data }` y añade `subpath` cuando el proyecto es
+// un subdirectorio del repo Git. El caso que motivó v0.3.11: `~/pruebas_opencode` sin `.git`
+// propio (el `.git` está en `~`), así que `location.directory` volvía a ser `~` y el flow
+// escribía ahí. Con `subpath` la raíz real se reconstruye y nunca se ensucia `$HOME`.
+
+test("sesión: sobre { data } + location.directory === $HOME + subpath -> $HOME/subpath", () => {
+  const dir = sessionDirectory({ data: { location: { directory: homedir() }, subpath: "pruebas_opencode" } })
+  assert.equal(dir, join(homedir(), "pruebas_opencode"))
+  assert.notEqual(dir, homedir(), "con subpath la raíz nunca es ~")
+})
+
+test("sesión: misma resolución sin sobre { data } (forma plana)", () => {
+  const dir = sessionDirectory({ location: { directory: homedir() }, subpath: "pruebas_opencode" })
+  assert.equal(dir, join(homedir(), "pruebas_opencode"))
+})
+
+test("sesión: directorio que ya incluye el subpath no se duplica", () => {
+  const dir = sessionDirectory({ data: { location: { directory: "/home/joshua/skills/skills" }, subpath: "skills" } })
+  assert.equal(dir, "/home/joshua/skills/skills")
+})
+
+test("sesión: subpath vacío, no string o ausente -> directorio tal cual", () => {
+  const cases: unknown[] = [
+    { data: { location: { directory: "/tmp/pruebas_opencode" }, subpath: "" } },
+    { data: { location: { directory: "/tmp/pruebas_opencode" }, subpath: 42 } },
+    { data: { location: { directory: "/tmp/pruebas_opencode" } } },
+  ]
+  for (const info of cases) {
+    assert.equal(sessionDirectory(info), "/tmp/pruebas_opencode")
+  }
+})
+
+test("sesión: sin directorio utilizable -> undefined (el llamador cae al fallback)", () => {
+  assert.equal(sessionDirectory(undefined), undefined)
+  assert.equal(sessionDirectory({ data: {} }), undefined)
+  assert.equal(sessionDirectory({ data: { location: { directory: "" } } }), undefined)
+})
+
+test("raíz: project.directory === $HOME + directory \"/tmp/prueba\" -> directory, nunca ~", () => {
   const root = resolveProjectRoot({
     directory: "/tmp/prueba",
     project: { directory: homedir() },
@@ -49,11 +88,23 @@ test("raíz: project.directory vacío o no string -> directory de trabajo", () =
 // el proyecto real de la sesión vive en `Session.Info.location.directory`. Antes se
 // calculaba una única raíz global y `/flow start` escribía `.flow-feature` en `~`.
 
+// Huella del `.flow-feature` de `~`: contenido + mtime. Si `~` ya venía sucio de cuando el bug
+// escribía ahí, el test sigue siendo válido: comprueba que ESTA ejecución no lo creó ni lo tocó.
+function homeMarkerFingerprint(): string {
+  const home = join(homedir(), ".flow-feature")
+  try {
+    return readFileSync(home, "utf8")
+  } catch {
+    return "ausente"
+  }
+}
+
 type Execute = (input: { sessionID: string; prompt?: unknown }) => Promise<void>
 
 async function sessionHarness(options: {
   location: { directory?: string; project?: { directory?: string } }
   sessionDirectory?: string
+  sessionSubpath?: string
 }): Promise<Execute> {
   let execute: Execute | undefined
   const replies: string[] = []
@@ -68,7 +119,15 @@ async function sessionHarness(options: {
     session: {
       // Mock de test unitario: puede faltar por completo (ver test de fallback).
       ...(options.sessionDirectory
-        ? { get: async () => ({ location: { directory: options.sessionDirectory } }) }
+        ? {
+            get: async () => ({
+              // Envelope real del SDK: la info viaja dentro de `data`.
+              data: {
+                location: { directory: options.sessionDirectory },
+                ...(options.sessionSubpath ? { subpath: options.sessionSubpath } : {}),
+              },
+            }),
+          }
         : {}),
       hook: async () => ({ dispose: async () => undefined }),
       instructions: {
@@ -108,6 +167,9 @@ test("raíz por sesión: ctx.location = $HOME pero Session.location.directory ma
   mkdirSync(sessionDir, { recursive: true })
   const marker = join(sessionDir, ".flow-feature")
   rmSync(marker, { force: true })
+  // El `~` real puede tener un `.flow-feature` heredado de cuando el bug escribía ahí: lo que
+  // importa es que ESTA ejecución no lo cree ni lo toque, no que `~` esté limpio.
+  const before = homeMarkerFingerprint()
 
   try {
     const run = await sessionHarness({
@@ -120,7 +182,7 @@ test("raíz por sesión: ctx.location = $HOME pero Session.location.directory ma
     assert.notEqual(sessionDir, homedir(), "el caso de prueba nunca debe ser $HOME")
     const written = JSON.parse(readFileSync(marker, "utf8")) as { slug?: string }
     assert.equal(written.slug, "prueba-root", "el marcador lleva el slug de la sesión")
-    assert.equal(existsSync(join(homedir(), ".flow-feature")), false, "jamás se escribe en ~")
+    assert.equal(homeMarkerFingerprint(), before, "jamás se escribe en ~")
   } finally {
     rmSync(marker, { force: true })
   }
@@ -129,8 +191,35 @@ test("raíz por sesión: ctx.location = $HOME pero Session.location.directory ma
 test("raíz por sesión: sin session.get cae al fallback de ctx.location (mocks viejos)", async () => {
   const root = mkdtempSync(join(tmpdir(), "flow-fallback-"))
   const marker = join(root, ".flow-feature")
+  const before = homeMarkerFingerprint()
   const run = await sessionHarness({ location: { directory: root } })
   await run("ses_sin_get", "fallback-root")
   assert.equal(existsSync(marker), true, "sin session.get debe seguir usando ctx.location")
-  assert.equal(existsSync(join(homedir(), ".flow-feature")), false, "y nunca ~")
+  assert.equal(homeMarkerFingerprint(), before, "y nunca ~")
+})
+
+// El caso que motivó v0.3.11: `~/pruebas_opencode` sin `.git` propio (el `.git` está en `~`),
+// así que `Session.location.directory` volvía a ser `~` y el flow escribía ahí. Con `subpath`
+// la raíz se reconstruye y `.flow-feature` va al subdirectorio.
+test("v0.3.11: location.directory === $HOME + subpath -> escribe en $HOME/subpath, nunca en ~", async () => {
+  const before = homeMarkerFingerprint()
+  const sessionDir = join(homedir(), ".flow-home-subpath-test")
+  mkdirSync(sessionDir, { recursive: true })
+  const marker = join(sessionDir, ".flow-feature")
+  rmSync(marker, { force: true })
+
+  try {
+    const run = await sessionHarness({
+      location: { directory: homedir() },
+      sessionDirectory: homedir(),
+      sessionSubpath: ".flow-home-subpath-test",
+    })
+    await run("ses_subpath", "subpath-root")
+
+    assert.equal(existsSync(marker), true, `.flow-feature debió escribirse en ${sessionDir}`)
+    assert.equal(homeMarkerFingerprint(), before, "jamás se escribe en ~")
+  } finally {
+    rmSync(marker, { force: true })
+    rmSync(sessionDir, { recursive: true, force: true })
+  }
 })
