@@ -296,40 +296,80 @@ function helpReason(head: string): string {
 
 // ---- rendered output -------------------------------------------------------
 
-function summaryLine(entry: Phase): string {
-  return `${entry.n} ${entry.name} — ${entry.skill} → cierra con: ${entry.closes}`
+/** Ancho máximo de las salidas que la TUI pinta en un diálogo: más se corta al leer, menos
+-  obliga a envolver palabras cortas sin ganar nada. */
+export const OUTPUT_WIDTH = 54
+
+/** Envuelve por palabras. La primera línea lleva `indent`; las continuaciones
+-  `continuationIndent` (por defecto la misma). Nunca parte una palabra. */
+function wrapWords(text: string, width: number, indent: number, continuationIndent = indent): string[] {
+  const first = " ".repeat(indent)
+  const rest = " ".repeat(continuationIndent)
+  const lines: string[] = []
+  let line = ""
+  for (const word of text.trim().split(/\s+/).filter(Boolean)) {
+    const candidate = line ? `${line} ${word}` : word
+    const prefix = lines.length === 0 ? first : rest
+    if (line && prefix.length + candidate.length > width) {
+      lines.push(prefix + line)
+      line = word
+    } else {
+      line = candidate
+    }
+  }
+  if (line) lines.push((lines.length === 0 ? first : rest) + line)
+  return lines
 }
 
+// Subcomando en una línea y descripción sangrada debajo, con un bloque en blanco por entrada:
+// en el diálogo de la TUI las líneas largas se cortaban. Las frases clave (/flow start
+// <descripción>, Gates válidos, Alias) se mantienen intactas porque los tests las buscan.
+const HELP_ROWS: ReadonlyArray<{ readonly usage: string; readonly description: string }> = [
+  { usage: "(sin argumentos)", description: "arranca en fase 1 con slug provisional (`flow-<sesión>`)" },
+  { usage: "<descripción>", description: "arranca en fase 1 con el slug derivado del texto" },
+  { usage: "start [N] [slug]", description: "arranca/continúa en fase N; `slug` nombra la feature (activa el gate)" },
+  { usage: "next", description: "avanza a la fase siguiente" },
+  { usage: "back [N]", description: "retrocede N fases (por defecto 1); reabre artefactos" },
+  { usage: "rename <slug>", description: "renombra la feature (mueve .scratch/<slug>/ si existe)" },
+  { usage: "resume [slug]", description: "reactiva el flow parado; opcionalmente adopta otro slug" },
+  { usage: "status", description: "fase, gate pendente, si hay spec y si está activo" },
+  { usage: "map", description: "muestra el mapa completo de las 10 fases" },
+  { usage: "gate <nombre>", description: "cierra el gate y avanza de fase" },
+  { usage: "off", description: "desactiva el flow para esta sesión" },
+  { usage: "help", description: "esta ayuda" },
+]
+
 export function help(options: { active?: boolean } = {}): string {
-  return [
-    "Uso: /flow <subcomando>",
-    "  (sin argumentos)      arranca en fase 1 con slug provisional (`flow-<sesión>`)",
-    "  <descripción>         arranca en fase 1 con el slug derivado del texto",
-    "  start [N] [slug]      arranca/continúa en fase N; `slug` nombra la feature (activa el gate)",
-    "  next                  avanza a la fase siguiente",
-    "  back [N]              retrocede N fases (por defecto 1); reabre artefactos",
-    "  rename <slug>         renombra la feature (mueve .scratch/<slug>/ si existe)",
-    "  resume [slug]         reactiva el flow parado; opcionalmente adopta otro slug",
-    "  status                fase, gate pendiente, si hay spec y si está activo",
-    "  map                   muestra el mapa completo de las 10 fases",
-    "  gate <nombre>         cierra el gate y avanza de fase",
-    "  off                   desactiva el flow para esta sesión",
-    "  help                  esta ayuda",
-    "",
-    `Gates válidos: ${VALID_GATES.join(", ")}`,
-    "Alias: /workflow …",
-    // P3: con el flow ya en marcha, describir una feature NUEVA necesita `start`; quien acaba
-    // de leer la ayuda por un subcomando mal escrito es justo quien lo va a intentar.
-    ...(options.active ? ["", "Para empezar OTRA feature: /flow start <descripción>", "El flow ya está activo: una descripción suelta no arranca otra."] : []),
-  ].join("\n")
+  const lines = ["Uso: /flow <subcomando>"]
+  for (const row of HELP_ROWS) {
+    lines.push("", row.usage, ...wrapWords(row.description, OUTPUT_WIDTH, 2))
+  }
+  lines.push("", ...wrapWords(`Gates válidos: ${VALID_GATES.join(", ")}`, OUTPUT_WIDTH, 0, 2), "Alias: /workflow …")
+  // P3: con el flow ya en marcha, describir una feature NUEVA necesita `start`; quien acaba
+  // de leer la ayuda por un subcomando mal escrito es justo quien lo va a intentar.
+  if (options.active) {
+    lines.push(
+      "",
+      "Para empezar OTRA feature: /flow start <descripción>",
+      ...wrapWords("El flow ya está activo: una descripción suelta no arranca otra.", OUTPUT_WIDTH, 0),
+    )
+  }
+  return lines.join("\n")
 }
 
 export function badGateMessage(name: string): string {
   return `Gate desconocido "${name}". Gates válidos: ${VALID_GATES.join(", ")}. No avanzo de fase.`
 }
 
+/** `N Nombre — skill` en una línea y el cierre sangrado debajo: en el diálogo de `/flow map` las
+-  diez filas largas se cortaban al leer. */
+function summaryLines(entry: Phase): string[] {
+  const head = wrapWords(`${entry.n} ${entry.name} — ${entry.skill}`, OUTPUT_WIDTH, 0)
+  return [...head, ...wrapWords(`→ cierra con: ${entry.closes}`, OUTPUT_WIDTH, 2)]
+}
+
 export function phaseMap(): string {
-  return PHASES.map(summaryLine).join("\n")
+  return PHASES.flatMap(summaryLines).join("\n")
 }
 
 /**

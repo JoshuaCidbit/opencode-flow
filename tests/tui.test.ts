@@ -1,13 +1,103 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { publishFeedback } from "../src/visibility.ts"
-import { FLOW_SUBCOMMANDS, setupTui } from "../src/tui.ts"
+import { FLOW_SUBCOMMANDS, setupTui, type TuiPluginContext } from "../src/tui.ts"
+
+/**
+- Monta el entrypoint TUI con un contexto falso y devuelve cómo invocar `/flow`.
+-  La única forma de alcanzar `dispatchFlow` desde fuera es el comando registrado en el keymap,
+-  así que el harness lo captura ahí en vez de duplicar su lógica de parseo. */
+function harness(ctx: Partial<TuiPluginContext>): { run: (input?: string) => Promise<void>; dispose: () => void } {
+  const commands: Array<{ id?: string; run: (input?: string) => void | false | Promise<void> }> = []
+  const dispose = setupTui({
+    ...ctx,
+    keymap: {
+      layer: (factory) => {
+        commands.push(...(factory().commands ?? []))
+      },
+    },
+  })
+  const main = commands.find((command) => command.id === "opencode-flow.main")
+  if (!main) throw new Error("no se registró el comando principal de /flow")
+  return { run: async (input?: string) => { await main.run(input) }, dispose }
+}
 
 test("v0.3.3: FLOW_SUBCOMMANDS documenta todos los subcomandos principales", () => {
   const names = FLOW_SUBCOMMANDS.map((s) => s.subcommand)
   for (const expected of ["start", "status", "map", "gate", "next", "back", "rename", "resume", "off", "help"]) {
     assert.ok(names.includes(expected), `falta subcomando ${expected}`)
   }
+})
+
+test("v0.3.7: dispatchFlow manda text vacío en /flow y en comando vacío", async () => {
+  const seen: Array<{ sessionID: string; name: string; text: string }> = []
+  const h = harness({
+    client: {
+      session: {
+        command: async (input: { sessionID: string; name: string; text: string }) => {
+          seen.push(input)
+        },
+      },
+    },
+    ui: { router: { current: () => ({ type: "session", sessionID: "ses_abc123def456" }) } },
+  })
+
+  await h.run("/flow")
+  await h.run("")
+
+  // Blindaje: los subcomandos explícitos siguen viajando tal cual.
+  await h.run("/flow help")
+  await h.run("/flow status")
+
+  assert.deepEqual(seen, [
+    { sessionID: "ses_abc123def456", name: "flow", text: "" },
+    { sessionID: "ses_abc123def456", name: "flow", text: "" },
+    { sessionID: "ses_abc123def456", name: "flow", text: "help" },
+    { sessionID: "ses_abc123def456", name: "flow", text: "status" },
+  ])
+  assert.ok(
+    seen.slice(0, 2).every((call) => call.text === ""),
+    '"/flow" y "" arrancan en fase 1: no deben mandar "help"',
+  )
+
+  h.dispose()
+})
+
+test("v0.3.7: crea la sesión desde + New session y espera un tick antes de enviar", async () => {
+  const seen: Array<{ sessionID: string; name: string; text: string }> = []
+  let navigated: string | undefined
+  let startedAt = 0
+  let commandAt = Number.POSITIVE_INFINITY
+
+  const h = harness({
+    client: {
+      session: {
+        create: async () => ({ id: "ses_new" }),
+        command: async (input: { sessionID: string; name: string; text: string }) => {
+          commandAt = Date.now() - startedAt
+          seen.push(input)
+        },
+      },
+    },
+    ui: {
+      router: {
+        // Pantalla "+ New session": no hay sesión en la ruta ni en el listado.
+        current: () => ({ type: "home" }),
+        navigate: (destination: { type: "session"; sessionID: string }) => {
+          navigated = destination.sessionID
+        },
+      },
+    },
+  })
+
+  startedAt = Date.now()
+  await h.run("/flow")
+
+  assert.equal(navigated, "ses_new")
+  assert.deepEqual(seen, [{ sessionID: "ses_new", name: "flow", text: "" }])
+  assert.ok(commandAt >= 80, `esperó ~80ms antes de enviar (esperó ${commandAt}ms)`)
+
+  h.dispose()
 })
 
 test("v0.3.3: publishFeedback pinta toast y dialog en TUI sin escribir en instructions.entry (P3)", async () => {

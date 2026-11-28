@@ -129,6 +129,13 @@ tickets (A2 + A10 + Gate B + C1/C2/C7). Etiqueta pendiente de la prueba manual e
   contra sus tipos); si un runtime futuro los disparara ambos, habría texto repetido, nunca estado corrupto.
   No hay marcador de deduplicación; se deja como limitación conocida.
 
+## 0.3.7
+- `/flow` sin argumentos arranca el pipeline en fase 1 (slug provisional `flow-<sesión>`) en vez de
+  mostrar la ayuda: el texto viaja vacío y `parseCommand("")` ya lo interpreta como arranque.
+- Al crear la sesión desde `+ New session`, la TUI espera ~80 ms tras `router.navigate(...)` antes de
+  despachar el comando, para que la vista esté montada y el turno del asistente arranque de inmediato.
+- Ayuda y mapa de fases renderizados en líneas de 54 caracteres como máximo (subcomando en una línea
+  y descripción sangrada debajo), para que el diálogo de la TUI no los corte al leer.
 ## 0.3.6
 - Los comandos de transición (`start`, `next`, `back`, `gate`, `resume`) despachan vía `session.prompt` con `resume: true` para iniciar de inmediato el turno del asistente en la fase activa, manteniendo `synthetic` a 0 tokens para `status`, `map`, `help`, `off` y `rename`.
 

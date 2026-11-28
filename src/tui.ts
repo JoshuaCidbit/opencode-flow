@@ -176,32 +176,41 @@ export function setupTui(ctx: TuiPluginContext): () => void {
   const seen = new Set<string>()
   const cleanups: Array<() => void> = []
 
-  const ensureSessionID = async (): Promise<string | undefined> => {
+  const ensureSessionID = async (): Promise<{ id?: string; wasNewSession: boolean }> => {
     const route = ctx.ui?.router?.current?.()
-    if (route?.type === "session" && typeof route.sessionID === "string") return route.sessionID
+    if (route?.type === "session" && typeof route.sessionID === "string") {
+      return { id: route.sessionID, wasNewSession: false }
+    }
     const list = ctx.data?.session?.list?.()
-    if (list && list.length > 0 && typeof list[0]?.id === "string") return list[0].id
+    if (list && list.length > 0 && typeof list[0]?.id === "string") {
+      return { id: list[0].id, wasNewSession: false }
+    }
     if (typeof ctx.client?.session?.create === "function") {
       const created = await ctx.client.session.create({})
       const id = created?.id ?? created?.data?.id
       if (typeof id === "string" && id.length > 0) {
         ctx.ui?.router?.navigate?.({ type: "session", sessionID: id })
-        return id
+        return { id, wasNewSession: true }
       }
     }
-    return undefined
+    return { wasNewSession: false }
   }
 
   const dispatchFlow = async (raw?: string): Promise<void> => {
-    const sessionID = await ensureSessionID()
+    const { id: sessionID, wasNewSession } = await ensureSessionID()
     if (!sessionID || typeof ctx.client?.session?.command !== "function") return
+    // + New session: la vista de la sesión tarda unos milisegundos en montarse. Sin este tick
+    // el comando llega antes de que exista el turno y el asistente no arranca hasta un segundo
+    // envío. Con la sesión ya montada no hay espera.
+    if (wasNewSession) await new Promise((resolve) => setTimeout(resolve, 80))
     const trimmed = (raw ?? "").trim()
     const withoutSlash = trimmed.replace(/^\/(?:flow|workflow)\s*/i, "")
-    const text = withoutSlash.length > 0 ? withoutSlash : "help"
+    // Sin argumentos el texto va vacío: index.ts lo interpreta como `start` en fase 1 y nombra la
+    // feature con el slug provisional de la sesión, en vez de mostrar la ayuda.
     await ctx.client.session.command({
       sessionID,
       name: "flow",
-      text,
+      text: withoutSlash,
     })
   }
 

@@ -1,6 +1,6 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { parseCommand, help } from "../src/phases.ts"
+import { parseCommand, help, phaseMap } from "../src/phases.ts"
 import { isValidSlug, slugify, provisionalSlug } from "../src/slug.ts"
 
 test("C1: /flow sin argumentos arranca en fase 1 sin feature (index usa provisional)", () => {
@@ -147,6 +147,24 @@ test("P3: con flow INACTIVO, una descripción de 2+ palabras sigue arrancando", 
   const parsed = parseCommand("auth con tokens")
   assert.equal(parsed.kind, "start", "una descripción libre sigue siendo un arranque")
   assert.equal(parsed.kind === "start" && parsed.feature, "auth-con-tokens")
+})
+
+test("v0.3.7: ninguna línea de la ayuda ni del mapa pasa de 54 caracteres", () => {
+  for (const [label, text] of [
+    ["help", help()],
+    ["help activo", help({ active: true })],
+    ["map", phaseMap()],
+  ] as const) {
+    const long = text.split("\n").filter((line) => line.length > 54)
+    assert.deepEqual(long, [], `${label} tiene líneas de más de 54: ${JSON.stringify(long)}`)
+  }
+  // Y las frases que los tests buscan siguen intactas, no partidas por el salto de línea.
+  assert.match(help(), /^Gates válidos: spec, tickets, evidence/m)
+  assert.match(help(), /^Alias: \/workflow …$/m)
+  assert.match(help({ active: true }), /^Para empezar OTRA feature: \/flow start <descripción>$/m)
+  assert.match(help(), /^\(sin argumentos\)$/m)
+  assert.match(phaseMap(), /^1 Entender — grilling$/m)
+  assert.match(phaseMap(), /^  → cierra con: \.scratch\/<feature>\/spec\.md$/m)
 })
 
 test("P3: la ayuda con flow activo dice cómo empezar otra feature", () => {
